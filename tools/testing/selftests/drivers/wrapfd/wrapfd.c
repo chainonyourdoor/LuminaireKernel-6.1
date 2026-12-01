@@ -1373,7 +1373,7 @@ TEST_F(wrapfd_tests, repopulate)
 	int wrapfd, wrapfd2;
 	unsigned int state;
 	struct stat sb;
-	int status;
+	int status, flags;
 	char *ptr;
 	pid_t pid;
 
@@ -1461,10 +1461,18 @@ TEST_F(wrapfd_tests, repopulate)
 	ASSERT_TRUE(wrapfd_get_state(wrapfd, &state) == 0 &&
 		    state == WRAPFD_CONTENT_EMPTY);
 
-	/* Repopulate with a smaller buffer and verify size and bounds */
+	/* Verify that the wrap's intended access permissions are still the same when emptied. */
+	flags = fcntl(wrapfd, F_GETFL);
+	ASSERT_GT(flags, -1);
+	ASSERT_EQ(flags & O_ACCMODE, O_RDWR);
+
+	/* Repopulate with a smaller buffer and verify size and bounds and access permissions. */
 	ASSERT_EQ(wrapfd_repopulate(self->dev_fd, wrapfd, small_fd), 0);
 	ASSERT_TRUE(wrapfd_get_state(wrapfd, &state) == 0 &&
 		    state == WRAPFD_CONTENT_RDWR);
+	flags = fcntl(wrapfd, F_GETFL);
+	ASSERT_GT(flags, -1);
+	ASSERT_EQ(flags & O_ACCMODE, O_RDWR);
 	ASSERT_TRUE(wrapfd_repopulate(self->dev_fd, wrapfd, dmabuf_fd) < 0 &&
 		    errno == EINVAL);
 	ASSERT_EQ(fstat(wrapfd, &sb), 0);
@@ -1520,10 +1528,18 @@ TEST_F(wrapfd_tests, repopulate)
 	ASSERT_EQ(wrapfd_acquire_ownership(wrapfd), 0);
 	ASSERT_EQ(wrapfd_empty(wrapfd), 0);
 
+	/* Verify that the wrap's intended access permissions are still the same when emptied. */
+	flags = fcntl(wrapfd, F_GETFL);
+	ASSERT_GT(flags, -1);
+	ASSERT_EQ(flags & O_ACCMODE, O_RDONLY);
+
 	/* Repopulate read-only wrapfd with read-only buffer */
 	ASSERT_EQ(wrapfd_repopulate(self->dev_fd, wrapfd, rdonly_dmabuf_fd), 0);
 	ASSERT_TRUE(wrapfd_get_state(wrapfd, &state) == 0 &&
 		    state == WRAPFD_CONTENT_RDONLY);
+	flags = fcntl(wrapfd, F_GETFL);
+	ASSERT_GT(flags, -1);
+	ASSERT_EQ(flags & O_ACCMODE, O_RDONLY);
 	ptr = mmap(NULL, self->size, PROT_READ | PROT_WRITE, MAP_SHARED,
 		   wrapfd, 0);
 	ASSERT_TRUE(ptr == MAP_FAILED && errno == EACCES);
@@ -1537,6 +1553,9 @@ TEST_F(wrapfd_tests, repopulate)
 	ASSERT_EQ(wrapfd_repopulate(self->dev_fd, wrapfd, dmabuf_fd), 0);
 	ASSERT_TRUE(wrapfd_get_state(wrapfd, &state) == 0 &&
 		    state == WRAPFD_CONTENT_RDONLY);
+	flags = fcntl(wrapfd, F_GETFL);
+	ASSERT_GT(flags, -1);
+	ASSERT_EQ(flags & O_ACCMODE, O_RDONLY);
 	ptr = mmap(NULL, self->size, PROT_READ | PROT_WRITE, MAP_SHARED,
 		   wrapfd, 0);
 	ASSERT_TRUE(ptr == MAP_FAILED && errno == EACCES);
