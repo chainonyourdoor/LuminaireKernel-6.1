@@ -973,6 +973,39 @@ TEST_F(wrapfd_tests, wrap_rdwr)
 	close(wrapfd);
 }
 
+TEST_F(wrapfd_tests, wrap_exec)
+{
+	int wrapfd;
+	void *ptr;
+
+	/* Ensure no combination of PROT_EXEC is deemed valid. */
+	wrapfd = wrapfd_wrap(self->dev_fd, self->dmabuf_fd, PROT_EXEC);
+	ASSERT_LT(wrapfd, 0);
+	ASSERT_EQ(errno, EINVAL);
+
+	wrapfd = wrapfd_wrap(self->dev_fd, self->dmabuf_fd, PROT_READ | PROT_EXEC);
+	ASSERT_LT(wrapfd, 0);
+	ASSERT_EQ(errno, EINVAL);
+
+	wrapfd = wrapfd_wrap(self->dev_fd, self->dmabuf_fd, PROT_WRITE | PROT_EXEC);
+	ASSERT_LT(wrapfd, 0);
+	ASSERT_EQ(errno, EINVAL);
+
+	wrapfd = wrapfd_wrap(self->dev_fd, self->dmabuf_fd, PROT_READ | PROT_WRITE | PROT_EXEC);
+	ASSERT_LT(wrapfd, 0);
+	ASSERT_EQ(errno, EINVAL);
+
+	wrapfd = wrapfd_wrap(self->dev_fd, self->dmabuf_fd, PROT_READ | PROT_WRITE);
+	ASSERT_GE(wrapfd, 0);
+
+	/* Ensure wrapfd cannot be mapped as executable. */
+	ptr = mmap(NULL, self->size, PROT_EXEC, MAP_SHARED, wrapfd, 0);
+	ASSERT_EQ(ptr, MAP_FAILED);
+	ASSERT_EQ(errno, EPERM);
+
+	close(wrapfd);
+}
+
 /* Bionic's implementation of libc does not have a wrapper for remap_file_pages(). */
 #ifdef __ANDROID__
 static int remap_file_pages(void *addr, size_t size, int prot, size_t pgoff, int flags)
@@ -1263,6 +1296,10 @@ TEST_F(wrapfd_tests, rewrap)
 	/* Take ownership of the rewrapped buffer */
 	ASSERT_EQ(wrapfd_acquire_ownership(wrapfd2), 0);
 	ASSERT_EQ(wrapfd_load(wrapfd2, self->fd, 0, 0, self->size), 0);
+
+	/* Ensure re-wrapping a buffer as PROT_EXEC fails. */
+	ASSERT_LT(wrapfd_rewrap(wrapfd2, PROT_READ | PROT_EXEC), 0);
+	ASSERT_EQ(errno, EINVAL);
 
 	/* Convert back to read-only */
 	wrapfd3 = wrapfd_rewrap(wrapfd2, PROT_READ);
