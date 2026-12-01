@@ -370,7 +370,6 @@ static bool is_content_clear(struct __test_metadata *_metadata,
 	unsigned long aligned_len = ALIGN(buf_offs + len, self->page_size) - aligned_buf_offs;
 	unsigned long i = 0;
 	char *ptr;
-	int ret;
 
 	ptr = mmap(NULL, aligned_len, PROT_READ, MAP_SHARED, wrapfd, aligned_buf_offs);
 	ASSERT_NE(ptr, MAP_FAILED);
@@ -1164,7 +1163,6 @@ TEST_F(wrapfd_tests, wrap_fork)
 TEST_F(wrapfd_tests, dup)
 {
 	int wrapfd, wrapfd2;
-	char *ptr;
 
 	wrapfd = wrapfd_wrap(self->dev_fd, self->dmabuf_fd, PROT_READ | PROT_WRITE);
 	ASSERT_TRUE(wrapfd >= 0);
