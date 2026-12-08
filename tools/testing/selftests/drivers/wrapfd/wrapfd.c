@@ -34,6 +34,7 @@
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/personality.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -972,36 +973,123 @@ TEST_F(wrapfd_tests, wrap_rdwr)
 	close(wrapfd);
 }
 
+static int get_vma_prot(void *addr, int *prot)
+{
+	unsigned long target = (unsigned long)addr;
+	unsigned long start, end;
+	char perms[5] = {};
+	char *line = NULL;
+	size_t len = 0;
+	int ret = -ENOENT;
+	FILE *fp;
+
+	fp = fopen("/proc/self/maps", "r");
+	if (!fp)
+		return -errno;
+
+	while (getline(&line, &len, fp) != -1) {
+		if (sscanf(line, "%lx-%lx %4s", &start, &end, perms) != 3)
+			continue;
+
+		if (target >= start && target < end) {
+			*prot = 0;
+			if (perms[0] == 'r')
+				*prot |= PROT_READ;
+			if (perms[1] == 'w')
+				*prot |= PROT_WRITE;
+			if (perms[2] == 'x')
+				*prot |= PROT_EXEC;
+			ret = 0;
+			break;
+		}
+	}
+
+	free(line);
+	fclose(fp);
+	return ret;
+}
+
+static const int exec_prots[] = {
+	PROT_EXEC,
+	PROT_READ | PROT_EXEC,
+	PROT_WRITE | PROT_EXEC,
+	PROT_READ | PROT_WRITE | PROT_EXEC,
+};
+
+static void __test_mprotect_noexec(struct __test_metadata *_metadata,
+				   FIXTURE_DATA(wrapfd_tests) *self,
+				   int wrapfd)
+{
+	int prot;
+	void *ptr;
+	size_t i;
+
+	ptr = mmap(NULL, self->size, PROT_READ, MAP_SHARED, wrapfd, 0);
+	ASSERT_NE(ptr, MAP_FAILED);
+
+	ASSERT_EQ(get_vma_prot(ptr, &prot), 0);
+	ASSERT_EQ(prot, PROT_READ);
+
+	/* Ensure VM_MAYEXEC is cleared so mprotect() cannot make the mapping executable. */
+	for (i = 0; i < ARRAY_SIZE(exec_prots); i++) {
+		ASSERT_EQ(mprotect(ptr, self->size, exec_prots[i]), -1);
+		ASSERT_EQ(errno, EACCES);
+	}
+
+	ASSERT_EQ(munmap(ptr, self->size), 0);
+}
+
 TEST_F(wrapfd_tests, wrap_exec)
 {
-	int wrapfd;
+	int wrapfd, orig_pers;
 	void *ptr;
+	size_t i;
 
 	/* Ensure no combination of PROT_EXEC is deemed valid. */
-	wrapfd = wrapfd_wrap(self->dev_fd, self->dmabuf_fd, PROT_EXEC);
-	ASSERT_LT(wrapfd, 0);
-	ASSERT_EQ(errno, EINVAL);
-
-	wrapfd = wrapfd_wrap(self->dev_fd, self->dmabuf_fd, PROT_READ | PROT_EXEC);
-	ASSERT_LT(wrapfd, 0);
-	ASSERT_EQ(errno, EINVAL);
-
-	wrapfd = wrapfd_wrap(self->dev_fd, self->dmabuf_fd, PROT_WRITE | PROT_EXEC);
-	ASSERT_LT(wrapfd, 0);
-	ASSERT_EQ(errno, EINVAL);
-
-	wrapfd = wrapfd_wrap(self->dev_fd, self->dmabuf_fd, PROT_READ | PROT_WRITE | PROT_EXEC);
-	ASSERT_LT(wrapfd, 0);
-	ASSERT_EQ(errno, EINVAL);
+	for (i = 0; i < ARRAY_SIZE(exec_prots); i++) {
+		wrapfd = wrapfd_wrap(self->dev_fd, self->dmabuf_fd, exec_prots[i]);
+		ASSERT_LT(wrapfd, 0);
+		ASSERT_EQ(errno, EINVAL);
+	}
 
 	wrapfd = wrapfd_wrap(self->dev_fd, self->dmabuf_fd, PROT_READ | PROT_WRITE);
 	ASSERT_GE(wrapfd, 0);
 
-	/* Ensure wrapfd cannot be mapped as executable. */
+	/* Per personality(2), 0xffffffff retrieves the current personality without changing it. */
+	orig_pers = personality(0xffffffffU);
+	ASSERT_NE(orig_pers, -1);
+
+	/* Clear READ_IMPLIES_EXEC to ensure a normal personality. */
+	ASSERT_NE(personality((unsigned int)orig_pers & ~READ_IMPLIES_EXEC), -1);
+
+	/* Ensure wrapfd cannot be mapped as executable under a normal personality. */
+	for (i = 0; i < ARRAY_SIZE(exec_prots); i++) {
+		ptr = mmap(NULL, self->size, exec_prots[i], MAP_SHARED, wrapfd, 0);
+		ASSERT_EQ(ptr, MAP_FAILED);
+		ASSERT_EQ(errno, EPERM);
+	}
+
+	/* Ensure non-executable mappings cannot be upgraded via mprotect(). */
+	__test_mprotect_noexec(_metadata, self, wrapfd);
+
+	/*
+	 * Under READ_IMPLIES_EXEC, readable mappings must succeed without execute permissions
+	 * and remain non-upgradable via mprotect(), while explicit PROT_EXEC without PROT_READ
+	 * must still fail with EPERM.
+	 */
+	ASSERT_NE(personality((unsigned int)orig_pers | READ_IMPLIES_EXEC), -1);
+
 	ptr = mmap(NULL, self->size, PROT_EXEC, MAP_SHARED, wrapfd, 0);
 	ASSERT_EQ(ptr, MAP_FAILED);
 	ASSERT_EQ(errno, EPERM);
 
+	ptr = mmap(NULL, self->size, PROT_WRITE | PROT_EXEC, MAP_SHARED, wrapfd, 0);
+	ASSERT_EQ(ptr, MAP_FAILED);
+	ASSERT_EQ(errno, EPERM);
+
+	__test_mprotect_noexec(_metadata, self, wrapfd);
+
+	ASSERT_NE(personality((unsigned int)orig_pers), -1);
 	close(wrapfd);
 }
 
