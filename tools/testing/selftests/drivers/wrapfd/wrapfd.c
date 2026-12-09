@@ -1464,6 +1464,68 @@ TEST_F(wrapfd_tests, rewrap_rdonly_file)
 	close(wrapfd);
 }
 
+static void __test_rewrap_fail_preserves_writability(struct __test_metadata *_metadata,
+						     FIXTURE_DATA(wrapfd_tests) *self,
+						     int orig_prot, int new_prot)
+{
+	const bool orig_writable = !!(orig_prot & PROT_WRITE);
+	struct rlimit orig_rlim, no_files;
+	int wrapfd, ret, err;
+	unsigned int state;
+	char *ptr;
+
+	wrapfd = wrapfd_wrap(self->dev_fd, self->dmabuf_fd, orig_prot);
+	ASSERT_GE(wrapfd, 0);
+	ASSERT_EQ(wrapfd_acquire_ownership(wrapfd), 0);
+
+	/*
+	 * Lower RLIMIT_NOFILE's soft limit to 0 so rewrap fails to allocate a
+	 * new fd after toggling the content's writability.
+	 */
+	ASSERT_EQ(getrlimit(RLIMIT_NOFILE, &orig_rlim), 0);
+	no_files = orig_rlim;
+	no_files.rlim_cur = 0;
+	ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &no_files), 0);
+
+	ret = wrapfd_rewrap(wrapfd, new_prot);
+	err = errno;
+
+	ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &orig_rlim), 0);
+	ASSERT_LT(ret, 0);
+	ASSERT_EQ(err, EMFILE);
+
+	/* Ensure the wrap's original writability was preserved. */
+	ASSERT_EQ(wrapfd_get_state(wrapfd, &state), 0);
+	ASSERT_EQ(state, orig_writable ? WRAPFD_CONTENT_RDWR : WRAPFD_CONTENT_RDONLY);
+
+	if (orig_writable) {
+		ASSERT_EQ(wrapfd_load(wrapfd, self->fd, 0, 0, self->size), 0);
+		ptr = mmap(NULL, self->size, PROT_READ | PROT_WRITE, MAP_SHARED, wrapfd, 0);
+		ASSERT_NE(ptr, MAP_FAILED);
+		ASSERT_EQ(munmap(ptr, self->size), 0);
+	} else {
+		ASSERT_LT(wrapfd_load(wrapfd, self->fd, 0, 0, self->size), 0);
+		ASSERT_EQ(errno, EACCES);
+		ptr = mmap(NULL, self->size, PROT_READ | PROT_WRITE, MAP_SHARED, wrapfd, 0);
+		ASSERT_EQ(ptr, MAP_FAILED);
+		ASSERT_EQ(errno, EACCES);
+	}
+
+	ASSERT_EQ(wrapfd_release_ownership(wrapfd), 0);
+	close(wrapfd);
+}
+
+TEST_F(wrapfd_tests, rewrap_fail_preserves_writability)
+{
+	/* Rewrap failure when transitioning from RDWR to RDONLY. */
+	__test_rewrap_fail_preserves_writability(_metadata, self, PROT_READ | PROT_WRITE,
+						 PROT_READ);
+
+	/* Rewrap failure when transitioning from RDONLY to RDWR. */
+	__test_rewrap_fail_preserves_writability(_metadata, self, PROT_READ,
+						 PROT_READ | PROT_WRITE);
+}
+
 TEST_F(wrapfd_tests, repopulate)
 {
 	size_t large_size = ALIGN(self->size, self->page_size) + self->page_size;
