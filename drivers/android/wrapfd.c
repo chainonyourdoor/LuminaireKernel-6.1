@@ -249,7 +249,7 @@ static void async_io_complete(struct kiocb *kiocb, long ret)
 	spin_lock_irqsave(&io_ctx->lock, flags);
 	if (ret < 0 && !io_ctx->ret)
 		io_ctx->ret = ret;
-	else
+	else if (ret > 0)
 		io_ctx->bytes_read += ret;
 
 	io_ctx->nr_reqs--;
@@ -547,7 +547,7 @@ static int wrap_io_prepare(struct file *file, loff_t file_offs, u8 *dst_buf, lof
 
 	nr_bounce_pages = (start_bounce_len + end_bounce_len) / PAGE_SIZE;
 	for (i = 0; i < nr_bounce_pages; i++) {
-		bounce_bufs[i] = (u8 *)__get_free_page(GFP_KERNEL);
+		bounce_bufs[i] = (u8 *)get_zeroed_page(GFP_KERNEL);
 		if (!bounce_bufs[i]) {
 			ret = -ENOMEM;
 			goto err_free_bounce_pages;
@@ -630,7 +630,8 @@ static void wrap_io_complete(struct wrap_io_ctx *io_ctx)
 	loff_t file_offs = io_ctx->file_seg.offs;
 	int i;
 
-	if (io_ctx->bytes_read < (offset_in_page(file_offs) + io_ctx->file_seg.len))
+	if (io_ctx->ret ||
+	    (io_ctx->bytes_read < (offset_in_page(file_offs) + io_ctx->file_seg.len)))
 		goto out;
 
 	tot_len = io_ctx->file_seg.len;
