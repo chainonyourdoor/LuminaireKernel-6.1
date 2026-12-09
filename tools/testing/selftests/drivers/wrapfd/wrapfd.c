@@ -3109,6 +3109,82 @@ TEST_F(wrapfd_tests, other_thread_of_owner_can_load_and_empty)
 	close(wrapfd);
 }
 
+#define LEADER_EXIT_WAIT_MS	5000
+
+struct owner_leader_exit_args {
+	struct __test_metadata *_metadata;
+	int wrapfd;
+	pid_t leader_tid;
+};
+
+static void *owner_leader_exit_thread(void *arg)
+{
+	struct owner_leader_exit_args *args = arg;
+	struct __test_metadata *_metadata = args->_metadata;
+	char state = 0;
+
+	/* Wait until the main thread (thread group leader) becomes a zombie ('Z'). */
+	for (int ms = 0; ms < LEADER_EXIT_WAIT_MS; ms++) {
+		state = task_state(args->leader_tid);
+		if (state == 'Z')
+			break;
+		usleep(1000);
+	}
+	EXPECT_EQ('Z', state) {
+		close(args->wrapfd);
+		worker_exit(_metadata);
+	}
+
+	EXPECT_EQ(0, ret_or_errno(wrapfd_empty(args->wrapfd))) {
+		close(args->wrapfd);
+		worker_exit(_metadata);
+	}
+	EXPECT_EQ(WRAPFD_CONTENT_EMPTY, state_of(args->wrapfd));
+	EXPECT_EQ(0, ret_or_errno(wrapfd_release_ownership(args->wrapfd)));
+	close(args->wrapfd);
+	worker_exit(_metadata);
+}
+
+/*
+ * Ownership belongs to the process, not its main thread (thread group leader): after the main
+ * thread creates a wrap, acquires ownership and exits via pthread_exit(), another thread of the
+ * process can still EMPTY the wrap, showing that ownership survives in spite of the thread group
+ * leader's death.
+ *
+ * This runs inside a forked worker so the test process itself never calls pthread_exit(), keeping
+ * test fixture teardown and ASSERT_* handling in kselftest_harness.h intact.
+ */
+TEST_F(wrapfd_tests, ownership_survives_main_thread_exit)
+{
+	static struct owner_leader_exit_args args;
+	struct worker wk;
+
+	if (!worker_start(_metadata, &wk)) {
+		pthread_t thread;
+		int wrapfd, ret;
+
+		wrapfd = wrapfd_wrap(self->dev_fd, self->dmabuf_fd, PROT_READ | PROT_WRITE);
+		EXPECT_LE(0, wrapfd)
+			worker_exit(_metadata);
+
+		EXPECT_EQ(0, ret_or_errno(wrapfd_acquire_ownership(wrapfd)))
+			worker_exit(_metadata);
+
+		args = (struct owner_leader_exit_args){
+			._metadata = _metadata,
+			.wrapfd = wrapfd,
+			.leader_tid = getpid(),
+		};
+		ret = pthread_create(&thread, NULL, owner_leader_exit_thread, &args);
+		if (ret) {
+			EXPECT_EQ(0, ret);
+			worker_exit(_metadata);
+		}
+		pthread_exit(NULL);
+	}
+	worker_join(_metadata, &wk);
+}
+
 /*
  * RELEASE from another thread of the owner ends the process's ownership: EMPTY from the acquiring
  * thread then fails with EBUSY, and another process can acquire the wrap.
