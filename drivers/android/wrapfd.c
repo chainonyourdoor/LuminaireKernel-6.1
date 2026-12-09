@@ -1786,7 +1786,7 @@ static int wrap_file_rewrap(struct wrap_ctx *ctx,
 	struct wrap_content *new_content;
 	struct wrap_content *content;
 	struct wrap_ctx *new_ctx;
-	bool make_inode;
+	bool make_inode, orig_writable;
 	int ret = 0;
 
 	if (copy_from_user(&wrapfd_rewrap, user_wrapfd_rewrap,
@@ -1811,6 +1811,7 @@ static int wrap_file_rewrap(struct wrap_ctx *ctx,
 	if (ret)
 		goto out;
 
+	orig_writable = content->ops->is_writable(content);
 	new_content = content->ops->make_writable(content,
 				(wrapfd_rewrap.prot & PROT_WRITE) != 0);
 	if (IS_ERR(new_content)) {
@@ -1847,6 +1848,8 @@ free_new_ctx:
 free_new_content:
 	if (new_content != content)
 		put_content(new_content);
+	else
+		content->ops->make_writable(content, orig_writable);
 restore_content:
 	/*
 	 * Restore original wrap. We are the owner and the wrap
