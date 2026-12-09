@@ -1251,9 +1251,9 @@ static inline int publish_wrap(struct wrap_ctx *ctx,
 	if (ctx->make_inode)
 		i_size_write(file_inode(file), attrs.size);
 	ctx->content = content;
-	fd_install(fd, file);
 	/* Set FD_CLOEXEC flag for wrapfd the same as its content */
 	set_close_on_exec(fd, content->close_on_exec ? 1 : 0);
+	fd_install(fd, file);
 
 	return fd;
 put_file:
