@@ -1417,6 +1417,17 @@ static int wrap_mmap(struct file *file, struct vm_area_struct *vma)
 	}
 
 	/*
+	 * COW-capable mappings can be used to extract the pfn of the different pages that can back
+	 * a buffer. In this context, COW-capable mappings do not make much sense, as a COW
+	 * allocated page would not be part of the DMABUF's constituent pages anyway, so just forbid
+	 * those types of mappings.
+	 */
+	if (is_cow_mapping(vma->vm_flags)) {
+		ret = -EINVAL;
+		goto put_ctx;
+	}
+
+	/*
 	 * wrapfds are not meant to be executable. PROT_EXEC can be set explicitly by the caller,
 	 * implicitly in do_mmap() if the process' personality contains the READ_IMPLIES_EXEC flag,
 	 * or both.
