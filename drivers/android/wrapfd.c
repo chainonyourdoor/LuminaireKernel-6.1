@@ -22,6 +22,7 @@
 #include <linux/personality.h>
 #include <linux/poll.h>
 #include <linux/scatterlist.h>
+#include <linux/sched/mm.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
@@ -900,8 +901,10 @@ static struct wrap_content *alloc_dmabuf_content(struct dma_buf *dmabuf,
 
 /* Generic wrapfd */
 struct wrap_owner {
-	struct task_struct *task;
+	struct mm_struct *mm;
+	pid_t pid;
 	struct device *dev;
+	struct mm_struct *dropped_mm;
 	struct device *dropped_dev;
 };
 
@@ -1062,22 +1065,33 @@ static inline void wrap_ctx_lock(struct wrap_ctx *ctx)
 static inline void wrap_ctx_unlock(struct wrap_ctx *ctx)
 	__releases(&ctx->lock)
 {
+	struct mm_struct *mm = ctx->owner.dropped_mm;
 	struct device *dev = ctx->owner.dropped_dev;
 
-	if (dev)
+	if (mm)
+		ctx->owner.dropped_mm = NULL;
+	else if (dev)
 		ctx->owner.dropped_dev = NULL;
 	spin_unlock(&ctx->lock);
 
-	if (dev)
+	/* Neither of these should be invoked with a spinlock held. */
+	if (mm)
+		mmdrop(mm);
+	else if (dev)
 		put_device(dev);
 }
 
 static inline void __reset_owner(struct wrap_ctx *ctx)
 {
 	assert_spin_locked(&ctx->lock);
-	if (ctx->owner.task) {
-		put_task_struct(ctx->owner.task);
-		ctx->owner.task = NULL;
+	if (ctx->owner.mm) {
+		/*
+		 * Defer mmdrop() until wrap_ctx_unlock() so it is not invoked
+		 * while holding ctx->lock.
+		 */
+		WARN_ON_ONCE(ctx->owner.dropped_mm);
+		ctx->owner.dropped_mm = ctx->owner.mm;
+		ctx->owner.mm = NULL;
 	} else if (ctx->owner.dev) {
 		/*
 		 * put_device() cannot be called with a spinlock held, so store it here, and free it
@@ -1097,31 +1111,31 @@ static inline void reset_owner(struct wrap_ctx *ctx)
 	generate_event(ctx, WRAPFD_EVENT_UNOWN);
 }
 
-static inline struct task_struct *get_valid_owner(struct wrap_ctx *ctx)
+static inline struct mm_struct *get_valid_owner_mm(struct wrap_ctx *ctx)
 {
 	assert_spin_locked(&ctx->lock);
 
-	if (!ctx->owner.task)
+	if (!ctx->owner.mm)
 		return NULL;
 
-	/* If task exits (passed exit_mm), reset the owner. */
-	if (!ctx->owner.task->mm)
+	/* If all threads in the owning process exited (passed exit_mm), reset the owner. */
+	if (!atomic_read(&ctx->owner.mm->mm_users))
 		reset_owner(ctx);
 
-	return ctx->owner.task;
+	return ctx->owner.mm;
 }
 
 static inline bool has_owner(struct wrap_ctx *ctx)
 {
-	return get_valid_owner(ctx) || ctx->owner.dev;
+	return get_valid_owner_mm(ctx) || ctx->owner.dev;
 }
 
 static inline bool is_owner_task(struct wrap_ctx *ctx,
 				 struct task_struct *task)
 {
-	struct task_struct *owner_task = get_valid_owner(ctx);
+	struct mm_struct *owner_mm = get_valid_owner_mm(ctx);
 
-	return owner_task && task && task->group_leader == owner_task;
+	return owner_mm && task && task->mm == owner_mm;
 }
 
 static inline bool is_owner_dev(struct wrap_ctx *ctx,
@@ -1661,6 +1675,9 @@ static int wrap_file_acquire_ownership(struct wrap_ctx *ctx)
 {
 	int ret = 0;
 
+	if (!current->mm)
+		return -EINVAL;
+
 	wrap_ctx_lock(ctx);
 
 	if (is_owner_task(ctx, current))
@@ -1681,7 +1698,9 @@ static int wrap_file_acquire_ownership(struct wrap_ctx *ctx)
 		goto unlock;
 	}
 
-	ctx->owner.task = get_task_struct(current->group_leader);
+	mmgrab(current->mm);
+	ctx->owner.mm = current->mm;
+	ctx->owner.pid = task_tgid_nr(current);
 	generate_event(ctx, WRAPFD_EVENT_OWN);
 unlock:
 	wrap_ctx_unlock(ctx);
@@ -2155,12 +2174,10 @@ static long wrap_compat_ioctl(struct file *file, unsigned int cmd, unsigned long
 static void wrap_show_fdinfo(struct seq_file *m, struct file *file)
 {
 	struct wrap_ctx *ctx = file->private_data;
-	struct task_struct *owner_task;
 
 	wrap_ctx_lock(ctx);
-	owner_task = get_valid_owner(ctx);
-	if (owner_task) {
-		seq_printf(m, "owner:\t%d\n", owner_task->pid);
+	if (get_valid_owner_mm(ctx)) {
+		seq_printf(m, "owner:\t%d\n", ctx->owner.pid);
 	} else {
 		if (ctx->owner.dev)
 			seq_printf(m, "owner:\t<device>\n");
