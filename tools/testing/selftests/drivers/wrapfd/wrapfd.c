@@ -527,6 +527,22 @@ TEST_F(wrapfd_tests, wrap)
 	close(wrapfd);
 }
 
+TEST_F(wrapfd_tests, wrap_cow_mappings)
+{
+	int wrapfd = wrapfd_wrap(self->dev_fd, self->dmabuf_fd, PROT_READ | PROT_WRITE);
+
+	ASSERT_GE(wrapfd, 0);
+
+	/* Ensure that the driver rejects any COW mappings. */
+	ASSERT_EQ(mmap(NULL, self->size, PROT_READ | PROT_WRITE, MAP_PRIVATE, wrapfd, 0),
+		  MAP_FAILED);
+	ASSERT_EQ(errno, EINVAL);
+	ASSERT_EQ(mmap(NULL, self->size, PROT_READ, MAP_PRIVATE, wrapfd, 0), MAP_FAILED);
+	ASSERT_EQ(errno, EINVAL);
+
+	close(wrapfd);
+}
+
 TEST_F(wrapfd_tests, wrap_rdonly_file)
 {
 	int wrapfd;
