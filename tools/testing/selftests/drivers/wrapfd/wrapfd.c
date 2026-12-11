@@ -1036,7 +1036,7 @@ static void __test_mprotect_noexec(struct __test_metadata *_metadata,
 				   FIXTURE_DATA(wrapfd_tests) *self,
 				   int wrapfd)
 {
-	int prot;
+	int prot = PROT_NONE;
 	void *ptr;
 	size_t i;
 
