@@ -8,6 +8,7 @@
 #ifndef _UAPI_WRAPFD_H
 #define _UAPI_WRAPFD_H
 
+#include <linux/ioctl.h>
 #include <linux/types.h>
 
 struct wrapfd_wrap {
