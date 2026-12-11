@@ -414,10 +414,11 @@ static int try_map(int fd, size_t len)
  *
  * The two pipes form a lockstep handshake: the worker announces a state with worker_ready() and
  * waits in worker_wait_go(); the test process waits for it with worker_wait_ready() and lets it
- * continue with worker_go(). Workers report failures through EXPECT_*() only, which records them
- * in the shared test metadata: an ASSERT_*() in a worker would run the fixture teardown there.
- * While a worker waits in worker_wait_go(), the test process checks with EXPECT_*() too, so that
- * a failed check still lets the worker go and be joined.
+ * continue with worker_go(). Workers report failures through EXPECT_*() only (an ASSERT_*() in a
+ * worker would run fixture teardown there), and worker_exit() propagates them to worker_join() via
+ * the exit status because _metadata is private copy-on-write memory on pre-6.12
+ * kselftest_harness.h. While a worker waits in worker_wait_go(), the test process checks with
+ * EXPECT_*() too, so that a failed check still lets the worker go and be joined.
  */
 struct worker {
 	pid_t pid;
@@ -467,14 +468,14 @@ static void worker_wait_go(struct worker *wk)
 }
 
 /*
- * Ends the worker. Called from the handler of a failed EXPECT_*(), it must clear the shared
- * trigger that the handler loop would otherwise reset, or the test process's next ASSERT_*()
- * would abort.
+ * Ends the worker. On pre-6.12 kselftest_harness.h, _metadata is private copy-on-write memory
+ * rather than MAP_SHARED, so propagate worker EXPECT_*() failures to worker_join() via the exit
+ * status. Still clear trigger in case _metadata is shared.
  */
 static void __attribute__((noreturn)) worker_exit(struct __test_metadata *_metadata)
 {
 	_metadata->trigger = 0;
-	_exit(0);
+	_exit(_metadata->passed ? 0 : 1);
 }
 
 static void worker_wait_ready(struct __test_metadata *_metadata, struct worker *wk)
