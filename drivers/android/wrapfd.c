@@ -902,6 +902,7 @@ static struct wrap_content *alloc_dmabuf_content(struct dma_buf *dmabuf,
 struct wrap_owner {
 	struct task_struct *task;
 	struct device *dev;
+	struct device *dropped_dev;
 };
 
 struct wrap_ctx_mapping {
@@ -1061,22 +1062,37 @@ static inline void wrap_ctx_lock(struct wrap_ctx *ctx)
 static inline void wrap_ctx_unlock(struct wrap_ctx *ctx)
 	__releases(&ctx->lock)
 {
+	struct device *dev = ctx->owner.dropped_dev;
+
+	if (dev)
+		ctx->owner.dropped_dev = NULL;
 	spin_unlock(&ctx->lock);
+
+	if (dev)
+		put_device(dev);
 }
 
-static inline void reset_owner(struct wrap_ctx *ctx)
+static inline void __reset_owner(struct wrap_ctx *ctx)
 {
 	assert_spin_locked(&ctx->lock);
 	if (ctx->owner.task) {
 		put_task_struct(ctx->owner.task);
 		ctx->owner.task = NULL;
-	} else {
+	} else if (ctx->owner.dev) {
 		/*
-		 * The caller is responsible for releasing their reference on `ctx->owner.dev` via
-		 * put_device() outside of the spinlock.
+		 * put_device() cannot be called with a spinlock held, so store it here, and free it
+		 * later in wrap_ctx_unlock(), after dropping the lock.
 		 */
+		WARN_ON_ONCE(ctx->owner.dropped_dev);
+		ctx->owner.dropped_dev = ctx->owner.dev;
 		ctx->owner.dev = NULL;
 	}
+}
+
+static inline void reset_owner(struct wrap_ctx *ctx)
+{
+	assert_spin_locked(&ctx->lock);
+	__reset_owner(ctx);
 	ctx->allow_guests = false;
 	generate_event(ctx, WRAPFD_EVENT_UNOWN);
 }
@@ -1186,7 +1202,6 @@ static void destroy_wrap_ctx(struct wrap_ctx *ctx)
 {
 	struct wrap_event_info *event_info, *tmp;
 	struct wrap_content *content = NULL;
-	struct device *dev = NULL;
 
 	wrap_ctx_lock(ctx);
 	if (ctx->content) {
@@ -1202,10 +1217,7 @@ static void destroy_wrap_ctx(struct wrap_ctx *ctx)
 		spin_unlock(&file_mon->event_lock);
 	}
 
-	if (ctx->owner.task)
-		put_task_struct(ctx->owner.task);
-	else if (ctx->owner.dev)
-		dev = ctx->owner.dev;
+	__reset_owner(ctx);
 	wrap_ctx_unlock(ctx);
 
 	if (content) {
@@ -1213,8 +1225,6 @@ static void destroy_wrap_ctx(struct wrap_ctx *ctx)
 		put_content(content);
 	}
 
-	/* put_device() cannot be called in atomic context. */
-	put_device(dev);
 	kfree(ctx);
 
 }
@@ -2338,10 +2348,6 @@ int wrapfd_release_ownership(struct file *file, struct device *dev)
 	ret = 0;
 unlock:
 	wrap_ctx_unlock(ctx);
-
-	/* put_device() cannot be called in atomic context. */
-	if (!ret)
-		put_device(dev);
 
 	return ret;
 }
